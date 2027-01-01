@@ -5,6 +5,7 @@ export type Job = {
   name: string;
   clientId?: string;
   hourlyRate?: number;
+  updatedAt?: number;
 };
 
 export type BreakSpan = {
@@ -21,6 +22,7 @@ export type Entry = {
   jobId?: string;
   billable?: boolean;
   breaks?: BreakSpan[];
+  updatedAt?: number;
 };
 
 export type Client = {
@@ -29,6 +31,7 @@ export type Client = {
   email: string;
   address: string;
   hourlyRate: number;
+  updatedAt?: number;
 };
 
 export type InvoiceStatus = "draft" | "sent" | "paid";
@@ -67,6 +70,7 @@ export type Invoice = {
   showWork?: boolean;
   periodStart?: number;
   periodEnd?: number;
+  updatedAt?: number;
 };
 
 export type PaletteId = "salvia" | "tiza" | "oxido";
@@ -95,6 +99,8 @@ export type Store = {
   vaultId: string;
   savedAt: number;
   deletedIds: string[];
+  deletedAt?: Record<string, number>;
+  settingsAt?: number;
 };
 
 export type RangeKey = "today" | "week" | "month" | "all";
@@ -272,12 +278,34 @@ export function formatVaultId(id: string): string {
   return normalized.replace(/(.{4})(?=.)/g, "$1-");
 }
 
+function settingsAreDefault(settings: Settings): boolean {
+  const base = defaultSettings();
+  return (
+    settings.businessName === base.businessName &&
+    settings.email === base.email &&
+    settings.address === base.address &&
+    settings.currency === base.currency &&
+    settings.taxPercent === base.taxPercent &&
+    settings.palette === base.palette &&
+    settings.weekStart === base.weekStart &&
+    settings.nightHour === base.nightHour
+  );
+}
+
 export function isBlankStore(store: Store): boolean {
+  const onlyDefaultJob =
+    store.jobs.length === 0 ||
+    (store.jobs.length === 1 &&
+      store.jobs[0].name === "Job 1" &&
+      store.jobs[0].clientId === undefined &&
+      store.jobs[0].hourlyRate === undefined);
   return (
     store.entries.length === 0 &&
     (store.deletedIds?.length ?? 0) === 0 &&
     clientsOf(store).length === 0 &&
-    invoicesOf(store).length === 0
+    invoicesOf(store).length === 0 &&
+    onlyDefaultJob &&
+    settingsAreDefault(settingsOf(store))
   );
 }
 
@@ -352,12 +380,24 @@ function cleanRate(value: unknown): number | undefined {
   return Math.round(value * 100) / 100;
 }
 
+function readTime(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function withUpdatedAt<T extends { updatedAt?: number }>(item: T, value: unknown, fallback?: number): T {
+  const updatedAt = readTime(value) ?? fallback;
+  const next = { ...item };
+  if (updatedAt === undefined) delete next.updatedAt;
+  else next.updatedAt = updatedAt;
+  return next;
+}
+
 function sealJob(job: Job): Job {
   const next: Job = { id: job.id, name: job.name.trim().slice(0, 40) };
   if (typeof job.clientId === "string" && job.clientId) next.clientId = job.clientId;
   const rate = cleanRate(job.hourlyRate);
   if (rate !== undefined) next.hourlyRate = rate;
-  return next;
+  return withUpdatedAt(next, job.updatedAt);
 }
 
 function isClient(value: unknown): value is Client {
@@ -367,13 +407,16 @@ function isClient(value: unknown): value is Client {
 }
 
 function sealClient(client: Client): Client {
-  return {
-    id: client.id,
-    name: cleanText(client.name, 80),
-    email: cleanText(client.email, 120),
-    address: cleanText(client.address, 240),
-    hourlyRate: cleanRate(client.hourlyRate) ?? 0,
-  };
+  return withUpdatedAt<Client>(
+    {
+      id: client.id,
+      name: cleanText(client.name, 80),
+      email: cleanText(client.email, 120),
+      address: cleanText(client.address, 240),
+      hourlyRate: cleanRate(client.hourlyRate) ?? 0,
+    },
+    client.updatedAt,
+  );
 }
 
 function isInvoiceStatus(value: unknown): value is InvoiceStatus {
@@ -424,7 +467,7 @@ function sealAdjustments(value: unknown): InvoiceAdjustment[] {
 }
 
 function sealStamp(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  return readTime(value);
 }
 
 function sealInvoice(invoice: Invoice): Invoice {
@@ -433,25 +476,28 @@ function sealInvoice(invoice: Invoice): Invoice {
     (Array.isArray(invoice.entryIds) ? invoice.entryIds.filter((id) => typeof id === "string") : lines.map((line) => line.entryId)),
   );
   const tax = cleanRate(invoice.taxPercent) ?? 0;
-  return {
-    id: invoice.id,
-    number: cleanText(invoice.number, 20) || "H-0001",
-    clientId: invoice.clientId,
-    clientName: cleanText(invoice.clientName, 80),
-    clientEmail: cleanText(invoice.clientEmail, 120),
-    clientAddress: cleanText(invoice.clientAddress, 240),
-    entryIds,
-    lines,
-    issuedAt: invoice.issuedAt,
-    status: invoice.status,
-    taxPercent: Math.min(100, tax),
-    notes: typeof invoice.notes === "string" ? invoice.notes.trim().slice(0, 500) : "",
-    currency: /^[A-Za-z]{3}$/.test(invoice.currency ?? "") ? invoice.currency.toUpperCase() : "USD",
-    adjustments: sealAdjustments(invoice.adjustments),
-    showWork: invoice.showWork !== false,
-    periodStart: sealStamp(invoice.periodStart),
-    periodEnd: sealStamp(invoice.periodEnd),
-  };
+  return withUpdatedAt<Invoice>(
+    {
+      id: invoice.id,
+      number: cleanText(invoice.number, 20) || "H-0001",
+      clientId: invoice.clientId,
+      clientName: cleanText(invoice.clientName, 80),
+      clientEmail: cleanText(invoice.clientEmail, 120),
+      clientAddress: cleanText(invoice.clientAddress, 240),
+      entryIds,
+      lines,
+      issuedAt: invoice.issuedAt,
+      status: invoice.status,
+      taxPercent: Math.min(100, tax),
+      notes: typeof invoice.notes === "string" ? invoice.notes.trim().slice(0, 500) : "",
+      currency: /^[A-Za-z]{3}$/.test(invoice.currency ?? "") ? invoice.currency.toUpperCase() : "USD",
+      adjustments: sealAdjustments(invoice.adjustments),
+      showWork: invoice.showWork !== false,
+      periodStart: sealStamp(invoice.periodStart),
+      periodEnd: sealStamp(invoice.periodEnd),
+    },
+    invoice.updatedAt,
+  );
 }
 
 function readSettings(value: unknown): Settings {
@@ -488,6 +534,17 @@ function readInvoices(value: unknown, deleted: Set<string>): Invoice[] {
   return value.filter(isInvoice).map(sealInvoice).filter((invoice) => !deleted.has(invoice.id));
 }
 
+function readDeletedAt(value: { deletedAt?: unknown }, deletedIds: string[]): Record<string, number> | undefined {
+  if (!value.deletedAt || typeof value.deletedAt !== "object") return undefined;
+  const raw = value.deletedAt as Record<string, unknown>;
+  const times: Record<string, number> = {};
+  for (const id of deletedIds) {
+    const time = readTime(raw[id]);
+    if (time !== undefined) times[id] = time;
+  }
+  return Object.keys(times).length > 0 ? times : undefined;
+}
+
 export function normalizeStore(data: unknown): Store | null {
   if (Array.isArray(data)) return storeFromEntries(data.filter(isEntry));
   if (!data || typeof data !== "object") return null;
@@ -502,39 +559,51 @@ export function normalizeStore(data: unknown): Store | null {
     vaultId?: unknown;
     savedAt?: unknown;
     deletedIds?: unknown;
+    deletedAt?: unknown;
+    settingsAt?: unknown;
   };
   if (value.version === 1 && Array.isArray(value.entries)) {
     const migrated = storeFromEntries(value.entries.filter(isEntry));
     return { ...migrated, vaultId: readVaultId(value), savedAt: readSavedAt(value), deletedIds: readDeletedIds(value) };
   }
   if ((value.version !== 2 && value.version !== 3) || !Array.isArray(value.jobs) || !Array.isArray(value.entries)) return null;
-  const jobs = value.jobs.filter(isJob).map(sealJob);
+  const savedAt = readSavedAt(value);
+  const deletedIds = readDeletedIds(value);
+  const deletedAt = readDeletedAt(value, deletedIds);
+  const settingsAt = readTime(value.settingsAt);
+  const jobs = value.jobs.filter(isJob).map(sealJob).map((job) => withUpdatedAt(job, job.updatedAt, savedAt));
   if (jobs.length === 0) {
     const migrated = storeFromEntries(value.entries.filter(isEntry));
     return {
       ...migrated,
-      clients: readClients(value.clients, new Set()),
-      invoices: readInvoices(value.invoices, new Set()),
+      entries: migrated.entries.map((entry) => withUpdatedAt(entry, entry.updatedAt, savedAt)),
+      clients: readClients(value.clients, new Set()).map((client) => withUpdatedAt(client, client.updatedAt, savedAt)),
+      invoices: readInvoices(value.invoices, new Set()).map((invoice) => withUpdatedAt(invoice, invoice.updatedAt, savedAt)),
       settings: readSettings(value.settings),
       vaultId: readVaultId(value),
-      savedAt: readSavedAt(value),
-      deletedIds: readDeletedIds(value),
+      savedAt,
+      deletedIds,
+      deletedAt,
+      settingsAt,
     };
   }
-  const deletedIds = readDeletedIds(value);
   const deleted = new Set(deletedIds);
   const liveJobs = jobs.filter((job) => !deleted.has(job.id));
-  const sealedJobs = liveJobs.length > 0 ? liveJobs : [{ id: crypto.randomUUID(), name: "Job 1" }];
+  const sealedJobs = liveJobs.length > 0 ? liveJobs : [{ id: crypto.randomUUID(), name: "Job 1", updatedAt: savedAt }];
   const jobFallback = sealedJobs[0].id;
   const entries = value.entries
     .filter(isEntry)
     .filter((entry) => !deleted.has(entry.id))
     .map((entry) =>
-      withBreaks({
-        ...entry,
-        billable: entry.billable !== false,
-        jobId: sealedJobs.some((job) => job.id === entry.jobId) ? entry.jobId : jobFallback,
-      }),
+      withUpdatedAt(
+        withBreaks({
+          ...entry,
+          billable: entry.billable !== false,
+          jobId: sealedJobs.some((job) => job.id === entry.jobId) ? entry.jobId : jobFallback,
+        }),
+        entry.updatedAt,
+        savedAt,
+      ),
     );
   const activeJobId = sealedJobs.some((job) => job.id === value.activeJobId)
     ? (value.activeJobId as string)
@@ -544,12 +613,14 @@ export function normalizeStore(data: unknown): Store | null {
     jobs: sealedJobs,
     activeJobId,
     entries,
-    clients: readClients(value.clients, deleted),
-    invoices: readInvoices(value.invoices, deleted),
+    clients: readClients(value.clients, deleted).map((client) => withUpdatedAt(client, client.updatedAt, savedAt)),
+    invoices: readInvoices(value.invoices, deleted).map((invoice) => withUpdatedAt(invoice, invoice.updatedAt, savedAt)),
     settings: readSettings(value.settings),
     vaultId: readVaultId(value),
-    savedAt: readSavedAt(value),
+    savedAt,
     deletedIds,
+    deletedAt,
+    settingsAt,
   };
 }
 
@@ -582,21 +653,37 @@ export function saveEntries(entries: Entry[]): void {
   saveStore({ ...current, entries });
 }
 
-export function addJob(store: Store, name: string): Store | { ok: false; error: string } {
+function logicalNow(store: Store, at?: number): number {
+  if (typeof at === "number" && Number.isFinite(at)) return at;
+  return store.savedAt > 0 ? store.savedAt + 1 : Date.now();
+}
+
+function deletionPatch(store: Store, ids: string[], at: number): Pick<Store, "deletedIds" | "deletedAt"> {
+  const deletedIds = uniqueIds([...store.deletedIds, ...ids]);
+  const deletedAt = { ...(store.deletedAt ?? {}) };
+  for (const id of ids) deletedAt[id] = at;
+  return { deletedIds, deletedAt };
+}
+
+export function addJob(store: Store, name: string, at?: number): Store | { ok: false; error: string } {
   const normalized = normalizeJobName(name);
   if (!normalized) return { ok: false, error: "Give the job a name." };
-  const job: Job = { id: crypto.randomUUID(), name: normalized };
+  const job: Job = { id: crypto.randomUUID(), name: normalized, updatedAt: logicalNow(store, at) };
   return { ...store, jobs: [...store.jobs, job], activeJobId: job.id };
 }
 
-export function renameJob(store: Store, id: string, name: string): Store | { ok: false; error: string } {
+export function renameJob(store: Store, id: string, name: string, at?: number): Store | { ok: false; error: string } {
   const normalized = normalizeJobName(name);
   if (!normalized) return { ok: false, error: "Give the job a name." };
   if (!store.jobs.some((job) => job.id === id)) return { ok: false, error: "That job is missing." };
-  return { ...store, jobs: store.jobs.map((job) => (job.id === id ? { ...job, name: normalized } : job)) };
+  const time = logicalNow(store, at);
+  return {
+    ...store,
+    jobs: store.jobs.map((job) => (job.id === id ? { ...job, name: normalized, updatedAt: time } : job)),
+  };
 }
 
-export function deleteJob(store: Store, id: string): Store | { ok: false; error: string } {
+export function deleteJob(store: Store, id: string, at?: number): Store | { ok: false; error: string } {
   if (store.jobs.length < 2) return { ok: false, error: "Keep at least one job." };
   if (!store.jobs.some((job) => job.id === id)) return { ok: false, error: "That job is missing." };
   const gone = store.entries.filter((entry) => entry.jobId === id).map((entry) => entry.id);
@@ -607,7 +694,7 @@ export function deleteJob(store: Store, id: string): Store | { ok: false; error:
     jobs,
     activeJobId,
     entries: store.entries.filter((entry) => entry.jobId !== id),
-    deletedIds: uniqueIds([...store.deletedIds, id, ...gone]),
+    ...deletionPatch(store, [id, ...gone], logicalNow(store, at)),
   };
 }
 
@@ -620,6 +707,7 @@ export function setJobBilling(
   store: Store,
   id: string,
   patch: { clientId?: string | null; hourlyRate?: number | null },
+  at?: number,
 ): Store | { ok: false; error: string } {
   const job = store.jobs.find((item) => item.id === id);
   if (!job) return { ok: false, error: "That job is missing." };
@@ -635,12 +723,15 @@ export function setJobBilling(
     if (rate === undefined) return { ok: false, error: "Enter a rate of zero or more." };
     next.hourlyRate = rate;
   }
+  const changed = next.clientId !== job.clientId || next.hourlyRate !== job.hourlyRate;
+  if (changed) next.updatedAt = logicalNow(store, at);
   return { ...store, jobs: store.jobs.map((item) => (item.id === id ? next : item)) };
 }
 
 export function addClient(
   store: Store,
   draft: { name: string; email?: string; address?: string; hourlyRate?: number },
+  at?: number,
 ): Store | { ok: false; error: string } {
   const name = cleanText(draft.name, 80);
   if (!name) return { ok: false, error: "Give the client a name." };
@@ -650,6 +741,7 @@ export function addClient(
     email: cleanText(draft.email, 120),
     address: cleanText(draft.address, 240),
     hourlyRate: cleanRate(draft.hourlyRate) ?? 0,
+    updatedAt: logicalNow(store, at),
   };
   return { ...store, clients: [...clientsOf(store), client] };
 }
@@ -658,6 +750,7 @@ export function updateClient(
   store: Store,
   id: string,
   draft: { name: string; email?: string; address?: string; hourlyRate?: number },
+  at?: number,
 ): Store | { ok: false; error: string } {
   if (!clientsOf(store).some((client) => client.id === id)) return { ok: false, error: "That client is missing." };
   const name = cleanText(draft.name, 80);
@@ -668,6 +761,7 @@ export function updateClient(
     email: cleanText(draft.email, 120),
     address: cleanText(draft.address, 240),
     hourlyRate: cleanRate(draft.hourlyRate) ?? 0,
+    updatedAt: logicalNow(store, at),
   };
   return {
     ...store,
@@ -680,39 +774,44 @@ export function updateClient(
   };
 }
 
-export function deleteClient(store: Store, id: string): Store | { ok: false; error: string } {
-  if (!clientsOf(store).some((client) => client.id === id)) return { ok: false, error: "That client is missing." };
+export function deleteClient(store: Store, id: string, at?: number): Store | { ok: false; error: string } {
+  const client = clientsOf(store).find((item) => item.id === id);
+  if (!client) return { ok: false, error: "That client is missing." };
+  const time = logicalNow(store, at);
   return {
     ...store,
-    clients: clientsOf(store).filter((client) => client.id !== id),
+    clients: clientsOf(store).filter((item) => item.id !== id),
     jobs: store.jobs.map((job) => {
       if (job.clientId !== id) return job;
       const next = { ...job };
       delete next.clientId;
+      if (next.hourlyRate === undefined) next.hourlyRate = client.hourlyRate;
+      next.updatedAt = time;
       return next;
     }),
-    deletedIds: uniqueIds([...store.deletedIds, id]),
+    ...deletionPatch(store, [id], time),
   };
 }
 
-export function updateSettings(store: Store, patch: Partial<Settings>): Store {
-  return { ...store, settings: readSettings({ ...settingsOf(store), ...patch }) };
+export function updateSettings(store: Store, patch: Partial<Settings>, at?: number): Store {
+  return { ...store, settings: readSettings({ ...settingsOf(store), ...patch }), settingsAt: logicalNow(store, at) };
 }
 
-export function setInvoiceStatus(store: Store, id: string, status: InvoiceStatus): Store | { ok: false; error: string } {
+export function setInvoiceStatus(store: Store, id: string, status: InvoiceStatus, at?: number): Store | { ok: false; error: string } {
   if (!invoicesOf(store).some((invoice) => invoice.id === id)) return { ok: false, error: "That invoice is missing." };
+  const time = logicalNow(store, at);
   return {
     ...store,
-    invoices: invoicesOf(store).map((invoice) => (invoice.id === id ? { ...invoice, status } : invoice)),
+    invoices: invoicesOf(store).map((invoice) => (invoice.id === id ? { ...invoice, status, updatedAt: time } : invoice)),
   };
 }
 
-export function deleteInvoice(store: Store, id: string): Store | { ok: false; error: string } {
+export function deleteInvoice(store: Store, id: string, at?: number): Store | { ok: false; error: string } {
   if (!invoicesOf(store).some((invoice) => invoice.id === id)) return { ok: false, error: "That invoice is missing." };
   return {
     ...store,
     invoices: invoicesOf(store).filter((invoice) => invoice.id !== id),
-    deletedIds: uniqueIds([...store.deletedIds, id]),
+    ...deletionPatch(store, [id], logicalNow(store, at)),
   };
 }
 
@@ -846,6 +945,7 @@ export function clockIn(entries: Entry[], now = Date.now(), jobId?: string, star
     origin: "clock",
     jobId,
     billable: true,
+    updatedAt: now,
   };
   const error = placementError(entries, next, undefined, now);
   if (error) return { ok: false, error };
@@ -860,7 +960,7 @@ export function setOpenStart(entries: Entry[], id: string, clockInAt: number, no
   if ((current.breaks ?? []).some((span) => span.start < clockInAt)) {
     return { ok: false, error: "Start has to be before the break." };
   }
-  const next = { ...current, clockIn: clockInAt };
+  const next = { ...current, clockIn: clockInAt, updatedAt: now };
   const error = placementError(entries, next, id, now);
   if (error) return { ok: false, error };
   return { ok: true, entries: sortNewest(entries.map((entry) => (entry.id === id ? next : entry))) };
@@ -871,13 +971,14 @@ function closeOpenBreak(entry: Entry, now: number): Entry {
   return {
     ...entry,
     breaks: (entry.breaks ?? []).map((span) => (span.end === null ? { ...span, end: Math.max(now, span.start) } : span)),
+    updatedAt: now,
   };
 }
 
 export function clockOut(entries: Entry[], now = Date.now(), jobId?: string): Entry[] {
   return entries.map((entry) =>
     entry.clockOut === null && (jobId === undefined || jobIdOf(entry, jobId) === jobId)
-      ? { ...closeOpenBreak(entry, now), clockOut: Math.max(now, entry.clockIn) }
+      ? { ...closeOpenBreak(entry, now), clockOut: Math.max(now, entry.clockIn), updatedAt: now }
       : entry,
   );
 }
@@ -886,7 +987,7 @@ export function startBreak(entries: Entry[], now = Date.now(), jobId?: string): 
   const open = entries.find((entry) => entry.clockOut === null && (jobId === undefined || jobIdOf(entry, jobId) === jobId));
   if (!open) return { ok: false, error: "Start the clock before a break." };
   if (onBreak(open)) return { ok: false, error: "A break is already running." };
-  const next = { ...open, breaks: [...(open.breaks ?? []), { start: now, end: null }] };
+  const next = { ...open, breaks: [...(open.breaks ?? []), { start: now, end: null }], updatedAt: now };
   return { ok: true, entries: entries.map((entry) => (entry.id === open.id ? next : entry)) };
 }
 
@@ -895,7 +996,7 @@ export function resumeBreak(entries: Entry[], now = Date.now(), jobId?: string):
   if (!open || !onBreak(open)) return { ok: false, error: "There is no break to resume." };
   const paused = entries.map((entry) => {
     if (entry.id === open.id || entry.clockOut !== null || onBreak(entry)) return entry;
-    return { ...entry, breaks: [...(entry.breaks ?? []), { start: now, end: null }] };
+    return { ...entry, breaks: [...(entry.breaks ?? []), { start: now, end: null }], updatedAt: now };
   });
   return { ok: true, entries: paused.map((entry) => (entry.id === open.id ? closeOpenBreak(entry, now) : entry)) };
 }
@@ -903,6 +1004,7 @@ export function resumeBreak(entries: Entry[], now = Date.now(), jobId?: string):
 export function addManual(
   entries: Entry[],
   draft: { clockIn: number; clockOut: number; comment: string; jobId?: string; billable?: boolean },
+  at = Date.now(),
 ): PlaceResult {
   if (Number.isNaN(draft.clockIn) || Number.isNaN(draft.clockOut)) {
     return { ok: false, error: "Enter both a start and an end." };
@@ -918,6 +1020,7 @@ export function addManual(
     origin: "manual",
     jobId: draft.jobId,
     billable: draft.billable !== false,
+    updatedAt: at,
   };
   const error = placementError(entries, next, undefined, draft.clockOut);
   if (error) return { ok: false, error };
@@ -928,10 +1031,11 @@ export function updateEntry(
   entries: Entry[],
   id: string,
   patch: Partial<Pick<Entry, "clockIn" | "clockOut" | "comment" | "billable">>,
+  at = Date.now(),
 ): PlaceResult {
   const current = entries.find((entry) => entry.id === id);
   if (!current) return { ok: false, error: "That entry is missing." };
-  const next = { ...current, ...patch };
+  const next = { ...current, ...patch, updatedAt: at };
   if (patch.clockIn !== undefined || patch.clockOut !== undefined) {
     const error = placementError(entries, next, id, next.clockOut ?? Date.now());
     if (error) return { ok: false, error };
@@ -946,11 +1050,11 @@ export function deleteEntry(entries: Entry[], id: string): Entry[] {
   return entries.filter((entry) => entry.id !== id);
 }
 
-export function removeEntry(store: Store, id: string): Store {
+export function removeEntry(store: Store, id: string, at?: number): Store {
   return {
     ...store,
     entries: store.entries.filter((entry) => entry.id !== id),
-    deletedIds: uniqueIds([...store.deletedIds, id]),
+    ...deletionPatch(store, [id], logicalNow(store, at)),
   };
 }
 
@@ -1167,17 +1271,63 @@ function orderById<T extends { id: string }>(secondary: T[], primary: T[], byId:
   return ordered;
 }
 
-function mergeSettings(primary: Settings, secondary: Settings): Settings {
+function itemTime(item: { updatedAt?: number }, fallback: number): number {
+  return typeof item.updatedAt === "number" && Number.isFinite(item.updatedAt) ? item.updatedAt : fallback;
+}
+
+function mergeItems<T extends { id: string; updatedAt?: number }>(
+  secondaryItems: T[],
+  secondarySavedAt: number,
+  primaryItems: T[],
+  primarySavedAt: number,
+  tombstones: Map<string, number>,
+): Map<string, T> {
+  const chosen = new Map<string, { item: T; time: number }>();
+  for (const [items, savedAt] of [
+    [secondaryItems, secondarySavedAt],
+    [primaryItems, primarySavedAt],
+  ] as const) {
+    for (const item of items) {
+      const time = itemTime(item, savedAt);
+      const previous = chosen.get(item.id);
+      if (!previous || time >= previous.time) chosen.set(item.id, { item, time });
+    }
+  }
+  const live = new Map<string, T>();
+  for (const [id, entry] of chosen) {
+    const tombstone = tombstones.get(id);
+    if (tombstone !== undefined && entry.time <= tombstone) continue;
+    live.set(id, entry.item);
+  }
+  return live;
+}
+
+function mergeSettings(primaryStore: Store, secondaryStore: Store): Settings {
+  const primary = settingsOf(primaryStore);
+  const secondary = settingsOf(secondaryStore);
+  const defaults = defaultSettings();
+  const primaryAt = primaryStore.settingsAt ?? 0;
+  const secondaryAt = secondaryStore.settingsAt ?? 0;
+  const newer = secondaryAt > primaryAt ? secondary : primary;
+  const pick = <K extends keyof Settings>(key: K): Settings[K] => {
+    const p = primary[key];
+    const s = secondary[key];
+    const pDefault = JSON.stringify(p) === JSON.stringify(defaults[key]);
+    const sDefault = JSON.stringify(s) === JSON.stringify(defaults[key]);
+    if (pDefault && !sDefault) return s;
+    if (sDefault && !pDefault) return p;
+    return newer[key];
+  };
   return {
-    businessName: primary.businessName || secondary.businessName,
-    email: primary.email || secondary.email,
-    address: primary.address || secondary.address,
-    currency: primary.currency || secondary.currency || "USD",
-    taxPercent: Number.isFinite(primary.taxPercent) ? primary.taxPercent : secondary.taxPercent,
+    businessName: pick("businessName"),
+    email: pick("email"),
+    address: pick("address"),
+    currency: pick("currency"),
+    taxPercent: pick("taxPercent"),
     nextNumber: Math.max(primary.nextNumber || 1, secondary.nextNumber || 1),
-    palette: primary.palette || secondary.palette,
-    weekStart: primary.weekStart || secondary.weekStart,
-    nightHour: Number.isFinite(primary.nightHour) ? primary.nightHour : secondary.nightHour,
+    palette: pick("palette"),
+    weekStart: pick("weekStart"),
+    nightHour: pick("nightHour"),
   };
 }
 
@@ -1188,42 +1338,45 @@ function combineStores(left: Store, right: Store, mode: "incoming" | "later"): S
   const secondaryClients = clientsOf(secondary);
   const primaryInvoices = invoicesOf(primary);
   const secondaryInvoices = invoicesOf(secondary);
-  const liveIds = new Set([
-    ...primary.entries.map((entry) => entry.id),
-    ...primary.jobs.map((job) => job.id),
-    ...primaryClients.map((client) => client.id),
-    ...primaryInvoices.map((invoice) => invoice.id),
-  ]);
-  const deleted = new Set(primary.deletedIds ?? []);
-  for (const id of secondary.deletedIds ?? []) {
-    if (!liveIds.has(id)) deleted.add(id);
+  const tombstones = new Map<string, number>();
+  for (const store of [left, right]) {
+    for (const id of uniqueIds(store.deletedIds ?? [])) {
+      const stamped = store.deletedAt?.[id];
+      const time = typeof stamped === "number" && Number.isFinite(stamped) ? stamped : store.savedAt;
+      const previous = tombstones.get(id);
+      if (previous === undefined || time > previous) tombstones.set(id, time);
+    }
   }
 
-  const jobsById = new Map<string, Job>();
-  for (const job of [...secondary.jobs, ...primary.jobs]) {
-    if (!deleted.has(job.id)) jobsById.set(job.id, job);
-  }
+  const jobsById = mergeItems(secondary.jobs, secondary.savedAt, primary.jobs, primary.savedAt, tombstones);
   const jobs = orderJobs(secondary.jobs, primary.jobs, jobsById);
   const sealedJobs = jobs.length > 0 ? jobs : [{ id: crypto.randomUUID(), name: "Job 1" }];
   const fallback = sealedJobs[0].id;
 
-  const entriesById = new Map<string, Entry>();
-  for (const entry of [...secondary.entries, ...primary.entries]) {
-    if (!deleted.has(entry.id)) entriesById.set(entry.id, entry);
-  }
+  const entriesById = mergeItems(secondary.entries, secondary.savedAt, primary.entries, primary.savedAt, tombstones);
   const entries = sortNewest([...entriesById.values()]).map((entry) => ({
     ...entry,
     jobId: sealedJobs.some((job) => job.id === entry.jobId) ? entry.jobId : fallback,
   }));
 
-  const clientsById = new Map<string, Client>();
-  for (const client of [...secondaryClients, ...primaryClients]) {
-    if (!deleted.has(client.id)) clientsById.set(client.id, client);
-  }
-  const invoicesById = new Map<string, Invoice>();
-  for (const invoice of [...secondaryInvoices, ...primaryInvoices]) {
-    if (!deleted.has(invoice.id)) invoicesById.set(invoice.id, invoice);
-  }
+  const clientsById = mergeItems(secondaryClients, secondary.savedAt, primaryClients, primary.savedAt, tombstones);
+  const invoicesById = mergeItems(
+    secondaryInvoices,
+    secondary.savedAt,
+    primaryInvoices,
+    primary.savedAt,
+    tombstones,
+  );
+
+  const liveIds = new Set<string>([
+    ...entriesById.keys(),
+    ...jobsById.keys(),
+    ...clientsById.keys(),
+    ...invoicesById.keys(),
+  ]);
+  const deletedIds = [...tombstones.keys()].filter((id) => !liveIds.has(id));
+  const deletedAt: Record<string, number> = {};
+  for (const id of deletedIds) deletedAt[id] = tombstones.get(id) ?? 0;
 
   const activeJobId = sealedJobs.some((job) => job.id === primary.activeJobId)
     ? primary.activeJobId
@@ -1236,6 +1389,7 @@ function combineStores(left: Store, right: Store, mode: "incoming" | "later"): S
       ? left.vaultId || right.vaultId
       : primary.vaultId || secondary.vaultId;
 
+  const settingsAtList = [primary.settingsAt, secondary.settingsAt].filter((value): value is number => typeof value === "number");
   return {
     version: 3,
     jobs: sealedJobs,
@@ -1243,10 +1397,12 @@ function combineStores(left: Store, right: Store, mode: "incoming" | "later"): S
     entries,
     clients: orderById(secondaryClients, primaryClients, clientsById),
     invoices: orderById(secondaryInvoices, primaryInvoices, invoicesById),
-    settings: mergeSettings(settingsOf(primary), settingsOf(secondary)),
+    settings: mergeSettings(primary, secondary),
     vaultId,
     savedAt: Math.max(left.savedAt, right.savedAt),
-    deletedIds: uniqueIds([...deleted]),
+    deletedIds: uniqueIds(deletedIds),
+    deletedAt: Object.keys(deletedAt).length > 0 ? deletedAt : undefined,
+    settingsAt: settingsAtList.length > 0 ? Math.max(...settingsAtList) : undefined,
   };
 }
 
@@ -1267,6 +1423,55 @@ export function durableMerge(left: Store, right: Store): Store {
   return combineStores(left, right, "later");
 }
 
+function contentWithoutTime(item: { updatedAt?: number }): string {
+  const copy = { ...item };
+  delete copy.updatedAt;
+  return JSON.stringify(copy);
+}
+
+function stampList<T extends { id: string; updatedAt?: number }>(previous: T[], next: T[], at: number): T[] {
+  const before = new Map(previous.map((item) => [item.id, item]));
+  return next.map((item) => {
+    const old = before.get(item.id);
+    if (!old) return { ...item, updatedAt: at };
+    if (contentWithoutTime(old) === contentWithoutTime(item)) return item;
+    return { ...item, updatedAt: at };
+  });
+}
+
+/**
+ * Give every item a clock of its own when it is created, edited, deleted, or brought back.
+ * Older stores only had a whole-store savedAt, so unchanged items keep their legacy stamp.
+ */
+export function stampChanges(previous: Store | null, next: Store, at = Date.now()): Store {
+  if (!previous) return next;
+  const jobs = stampList(previous.jobs, next.jobs, at);
+  const entries = stampList(previous.entries, next.entries, at);
+  const clients = stampList(clientsOf(previous), clientsOf(next), at);
+  const invoices = stampList(invoicesOf(previous), invoicesOf(next), at);
+  const settingsChanged = JSON.stringify(previous.settings) !== JSON.stringify(next.settings);
+  const settingsAt = settingsChanged ? at : next.settingsAt ?? previous.settingsAt;
+  const beforeDeleted = new Set(previous.deletedIds ?? []);
+  const deletedAt: Record<string, number> = {};
+  for (const id of next.deletedIds ?? []) {
+    if (beforeDeleted.has(id)) {
+      const kept = next.deletedAt?.[id] ?? previous.deletedAt?.[id] ?? at;
+      deletedAt[id] = kept;
+    } else {
+      deletedAt[id] = Math.max(at, next.deletedAt?.[id] ?? 0);
+    }
+  }
+  return {
+    ...next,
+    jobs,
+    entries,
+    clients,
+    invoices,
+    settingsAt,
+    deletedAt: Object.keys(deletedAt).length > 0 ? deletedAt : undefined,
+  };
+}
+
 export function toLocalInput(ms: number): string {
   const date = new Date(ms);
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -1284,4 +1489,30 @@ export function toTimeValue(ms: number): string {
 export function combineLocal(date: string, time: string): number {
   if (!date || !time) return Number.NaN;
   return new Date(`${date}T${time}`).getTime();
+}
+
+export function parseDecimal(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return Number.NaN;
+  return Number(trimmed.replace(",", "."));
+}
+
+export function nextDateValue(date: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return date;
+  const next = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (Number.isNaN(next.getTime())) return date;
+  next.setDate(next.getDate() + 1);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${next.getFullYear()}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`;
+}
+
+/** Builds an overnight end from the next calendar day, so a DST change keeps the clock time. */
+export function combineSpan(date: string, start: string, end: string): { clockIn: number; clockOut: number } {
+  const clockIn = combineLocal(date, start);
+  let clockOut = combineLocal(date, end);
+  if (!Number.isNaN(clockIn) && !Number.isNaN(clockOut) && clockOut < clockIn) {
+    clockOut = combineLocal(nextDateValue(date), end);
+  }
+  return { clockIn, clockOut };
 }

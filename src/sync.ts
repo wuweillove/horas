@@ -1,4 +1,5 @@
 import { prepareDrive, readDriveRecord, writeDriveRecord } from "./drive.ts";
+import { loadGoogleAccount } from "./google.ts";
 import { durableMerge, normalizeStore, normalizeVaultId, stampStore, type Store } from "./model.ts";
 
 const KEY_STORAGE = "horas.syncKey";
@@ -184,7 +185,10 @@ async function saveToDrive(id: string, key: string, local: Store): Promise<{ ok:
 
 export async function pullDesk(desk: string, key: string): Promise<Pull> {
   if (await prepareDrive()) return pullFromDrive(desk, key);
-  if (!syncUrl()) return { ok: true, rev: 0, store: null };
+  if (!syncUrl()) {
+    if (loadGoogleAccount()) return { ok: false, reason: "denied" };
+    return { ok: true, rev: 0, store: null };
+  }
   const id = normalizeVaultId(desk);
   if (!id || !decodeKey(key)) return { ok: false, reason: "desk" };
   let response: Response;
@@ -229,7 +233,10 @@ async function saveDeskOnce(
   const id = normalizeVaultId(desk);
   if (!id || !decodeKey(key) || !decodeKey(authorizeKey)) return { ok: false };
   if (await prepareDrive()) return saveToDrive(id, key, local);
-  if (!syncUrl()) return { ok: true, store: { ...local, vaultId: id } };
+  if (!syncUrl()) {
+    if (loadGoogleAccount()) return { ok: false };
+    return { ok: true, store: { ...local, vaultId: id } };
+  }
   let current = { ...local, vaultId: id };
   const auth = await syncAuthToken(authorizeKey);
   const nextAuth = authorizeKey === key ? undefined : await syncAuthToken(key);
@@ -274,15 +281,27 @@ export function rekeyDesk(desk: string, oldKey: string, newKey: string, local: S
 let pushTimer = 0;
 let pushChain: Promise<void> = Promise.resolve();
 
-export function queueSync(desk: string, key: string, read: () => Store, onStore: (store: Store) => void): void {
+export function queueSync(
+  desk: string,
+  key: string,
+  read: () => Store,
+  onStore: (store: Store) => void,
+  onFail?: () => void,
+): void {
   window.clearTimeout(pushTimer);
   pushTimer = window.setTimeout(() => {
     const local = read();
     pushChain = pushChain.then(async () => {
       const result = await saveDesk(desk, key, local);
-      if (result.ok) onStore(result.store);
+      if (result.ok) onStore(reconcileSynced(read(), result.store));
+      else onFail?.();
     });
   }, 800);
+}
+
+/** Keeps edits made while a save was in flight; the snapshot only settles conflicts per item. */
+export function reconcileSynced(current: Store, synced: Store): Store {
+  return durableMerge(current, synced);
 }
 
 function asBuffer(bytes: Uint8Array): Uint8Array<ArrayBuffer> {

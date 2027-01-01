@@ -222,6 +222,7 @@ export function updateInvoice(
   store: Store,
   id: string,
   patch: { showWork?: boolean; adjustments?: InvoiceAdjustment[] },
+  at = Date.now(),
 ): Store | { ok: false; error: string } {
   const current = store.invoices.find((invoice) => invoice.id === id);
   if (!current) return { ok: false, error: "That invoice is missing." };
@@ -240,6 +241,7 @@ export function updateInvoice(
     ...current,
     adjustments,
     showWork: patch.showWork ?? current.showWork !== false,
+    updatedAt: at,
   };
   return { ...store, invoices: store.invoices.map((item) => (item.id === id ? invoice : item)) };
 }
@@ -303,6 +305,7 @@ export function createInvoice(
     showWork: true,
     periodStart,
     periodEnd,
+    updatedAt: now,
   };
   return {
     ...store,

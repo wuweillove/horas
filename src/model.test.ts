@@ -20,12 +20,14 @@ import {
   trackedMs,
   addJob,
   breakMs,
+  deleteClient,
   deleteJob,
   durableMerge,
   emptyStore,
   ensureVault,
   entriesForJob,
   formatVaultId,
+  isBlankStore,
   jobSlug,
   mergeStores,
   normalizeStore,
@@ -34,8 +36,10 @@ import {
   resumeBreak,
   startBreak,
   normalizeVaultId,
+  parseDecimal,
   removeEntry,
   renameJob,
+  stampChanges,
   stampStore,
   toBackup,
   updateEntry,
@@ -453,4 +457,197 @@ test("a break pauses the clock and stays out of the billed minutes", () => {
   const stoppedMidBreak = clockOut(paused.entries, start + 105 * 60 * 1000);
   assert.equal(onBreak(stoppedMidBreak[0]), false);
   assert.equal(trackedMs(stoppedMidBreak[0]), 60 * 60 * 1000);
+});
+
+test("each item keeps its own clock through a merge and deleted items stay gone", () => {
+  const now = 1_800_000_000_000;
+  const item = (id: string, comment: string, updatedAt: number): Entry => ({
+    id,
+    clockIn: now - 7_200_000,
+    clockOut: now - 3_600_000,
+    comment,
+    origin: "manual",
+    jobId: "j1",
+    billable: true,
+    updatedAt,
+  });
+  const base = emptyStore();
+  const laptop = {
+    ...base,
+    entries: [item("x", "shared x", 100), item("y", "laptop edit y", 1_000)],
+    savedAt: 1_000,
+    deletedIds: [],
+  };
+  const phone = {
+    ...base,
+    entries: [item("x", "phone edit x", 2_000), item("y", "shared y", 100)],
+    savedAt: 2_000,
+    deletedIds: [],
+  };
+  const merged = durableMerge(phone, laptop);
+  assert.equal(merged.entries.find((entry) => entry.id === "x")?.comment, "phone edit x");
+  assert.equal(merged.entries.find((entry) => entry.id === "y")?.comment, "laptop edit y");
+
+  const laptopDeleted = {
+    ...base,
+    entries: [item("x", "shared x", 100)],
+    savedAt: 1_500,
+    deletedIds: ["y"],
+    deletedAt: { y: 1_500 },
+  };
+  const zombie = durableMerge(phone, laptopDeleted);
+  assert.equal(zombie.entries.some((entry) => entry.id === "y"), false);
+  assert.ok(zombie.deletedIds.includes("y"));
+  assert.equal(zombie.entries.find((entry) => entry.id === "x")?.comment, "phone edit x");
+
+  const revived = {
+    ...base,
+    entries: [item("x", "phone edit x", 2_000), item("y", "edited after delete", 3_000)],
+    savedAt: 3_000,
+    deletedIds: [],
+  };
+  const back = durableMerge(revived, laptopDeleted);
+  assert.equal(back.entries.find((entry) => entry.id === "y")?.comment, "edited after delete");
+  assert.equal(back.deletedIds.includes("y"), false);
+});
+
+test("settings from the desk survive a fresh phone with default settings", () => {
+  const base = emptyStore();
+  const job = { id: "j1", name: "Job 1", updatedAt: 5_000 };
+  const remote = {
+    ...base,
+    jobs: [job],
+    activeJobId: "j1",
+    entries: [
+      {
+        id: "e1",
+        clockIn: combineLocal("2026-12-01", "09:00"),
+        clockOut: combineLocal("2026-12-01", "12:00"),
+        comment: "desk",
+        origin: "manual" as const,
+        jobId: "j1",
+        billable: true,
+        updatedAt: 4_000,
+      },
+    ],
+    settings: {
+      businessName: "Estudio Propio",
+      email: "yo@ejemplo.com",
+      address: "Calle 1",
+      currency: "EUR",
+      taxPercent: 21,
+      nextNumber: 7,
+      palette: "oxido" as const,
+      weekStart: "sunday" as const,
+      nightHour: 20,
+    },
+    savedAt: 5_000,
+    vaultId: "0123456789abcdef0123",
+  };
+  const phoneEntry = addManual(
+    [],
+    {
+      clockIn: combineLocal("2026-12-31", "10:00"),
+      clockOut: combineLocal("2026-12-31", "11:00"),
+      comment: "pixel",
+      jobId: "j1",
+    },
+    9_000,
+  );
+  assert.equal(phoneEntry.ok, true);
+  if (!phoneEntry.ok) return;
+  const local = { ...base, jobs: [job], activeJobId: "j1", entries: phoneEntry.entries, savedAt: 9_000 };
+  const merged = durableMerge(local, remote);
+  assert.equal(merged.settings.businessName, "Estudio Propio");
+  assert.equal(merged.settings.currency, "EUR");
+  assert.equal(merged.settings.taxPercent, 21);
+  assert.equal(merged.settings.palette, "oxido");
+  assert.equal(merged.settings.weekStart, "sunday");
+  assert.equal(merged.settings.nightHour, 20);
+  assert.equal(merged.settings.nextNumber, 7);
+  assert.equal(merged.entries.length, 2);
+  assert.equal(isBlankStore(emptyStore()), true);
+  assert.equal(isBlankStore({ ...emptyStore(), settings: { ...emptyStore().settings, currency: "EUR" } }), false);
+});
+
+test("removing a client keeps its rate on the jobs and their hours", () => {
+  const now = 1_800_000_000_000;
+  const client = { id: "c1", name: "ACME", email: "", address: "", hourlyRate: 80 };
+  const job = { id: "j1", name: "Job 1", clientId: "c1" };
+  const entry = {
+    id: "e1",
+    clockIn: now - 3 * 3_600_000,
+    clockOut: now - 3_600_000,
+    comment: "2h of work",
+    origin: "manual" as const,
+    jobId: "j1",
+    billable: true,
+  };
+  const base = stampStore({ ...emptyStore(), jobs: [job], activeJobId: "j1", clients: [client], entries: [entry], savedAt: 1 });
+  const removed = deleteClient(base, "c1", 2);
+  assert.ok(!("ok" in removed));
+  const left = removed.jobs.find((item) => item.id === "j1");
+  assert.ok(left);
+  assert.equal(left.clientId, undefined);
+  assert.equal(left.hourlyRate, 80);
+  assert.ok(removed.deletedIds.includes("c1"));
+
+  const live = {
+    ...base,
+    entries: [{ ...entry, updatedAt: 100 }],
+    savedAt: 100,
+  };
+  const untangled = {
+    ...base,
+    jobs: [{ ...job, clientId: undefined, hourlyRate: 80, updatedAt: 200 }],
+    clients: [],
+    entries: [{ ...entry, jobId: "j1", updatedAt: 100 }],
+    deletedIds: ["c1"],
+    deletedAt: { c1: 200 },
+    savedAt: 200,
+  };
+  const synced = durableMerge(live, untangled);
+  assert.equal(synced.clients.length, 0);
+  assert.ok(synced.deletedIds.includes("c1"));
+  const restored = stampChanges(synced, { ...synced, clients: [client], jobs: [job], deletedIds: [], deletedAt: undefined }, 300);
+  const afterUndo = durableMerge(restored, untangled);
+  assert.equal(afterUndo.clients.some((item) => item.id === "c1"), true);
+});
+
+test("restoring a deleted item wins against the old tombstone", () => {
+  const base = stampStore(
+    {
+      ...emptyStore(),
+      jobs: [{ id: "j1", name: "Job 1" }],
+      activeJobId: "j1",
+      entries: [
+        {
+          id: "e1",
+          clockIn: 1,
+          clockOut: 2,
+          comment: "old",
+          origin: "manual" as const,
+          jobId: "j1",
+          billable: true,
+        },
+      ],
+      savedAt: 100,
+    },
+    100,
+  );
+  const deleted = stampStore(removeEntry(base, "e1", 200), 200);
+  const stale = { ...base, savedAt: 50 };
+  assert.equal(durableMerge(stale, deleted).entries.length, 0);
+  const undo = stampChanges(deleted, base, 300);
+  const merged = durableMerge(undo, deleted);
+  assert.equal(merged.entries.length, 1);
+  assert.equal(merged.deletedIds.includes("e1"), false);
+});
+
+test("comma decimals parse as numbers", () => {
+  assert.equal(parseDecimal("12,5"), 12.5);
+  assert.equal(parseDecimal(" 0,25 "), 0.25);
+  assert.equal(parseDecimal("12.5"), 12.5);
+  assert.equal(Number.isNaN(parseDecimal("")), true);
+  assert.equal(Number.isNaN(parseDecimal("abc")), true);
 });
