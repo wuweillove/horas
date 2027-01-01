@@ -20,6 +20,7 @@ import {
   deleteInvoice,
   formatDayKey,
   formatDuration,
+  parseDecimal,
   setInvoiceStatus,
   setJobBilling,
   updateClient,
@@ -49,7 +50,7 @@ type DeskChange = Store | { ok: false; error: string };
 
 type PanelProps = {
   store: Store;
-  onChange: (next: DeskChange, message?: string) => boolean;
+  onChange: (next: DeskChange, message?: string, previous?: Store, restoreLabel?: string) => boolean;
   onError: (text: string) => void;
 };
 
@@ -149,7 +150,7 @@ export function SettingsPanel({ store, onChange, onError }: PanelProps) {
           className="stack"
           onSubmit={(event) => {
             event.preventDefault();
-            const taxPercent = Number(tax);
+            const taxPercent = parseDecimal(tax);
             if (!Number.isFinite(taxPercent) || taxPercent < 0 || taxPercent > 100) {
               onError("Tax has to be between 0 and 100.");
               return;
@@ -202,10 +203,11 @@ export function ClientsPanel({ store, onChange, onError }: PanelProps) {
   const [address, setAddress] = useState("");
   const [rate, setRate] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
 
   function readRate(): number | undefined {
     if (rate.trim() === "") return 0;
-    const value = Number(rate);
+    const value = parseDecimal(rate);
     if (!Number.isFinite(value) || value < 0) {
       onError("Enter a rate of zero or more.");
       return undefined;
@@ -294,6 +296,7 @@ export function ClientsPanel({ store, onChange, onError }: PanelProps) {
               className="text"
               type="button"
               onClick={() => {
+                setRemoving(null);
                 setEditing(client.id);
                 setName(client.name);
                 setEmail(client.email);
@@ -303,13 +306,35 @@ export function ClientsPanel({ store, onChange, onError }: PanelProps) {
             >
               Edit
             </button>
-            <button
-              className="text danger"
-              type="button"
-              onClick={() => onChange(deleteClient(store, client.id), "Client removed.")}
-            >
-              Remove
-            </button>
+            {removing === client.id ? (
+              <>
+                <span className="ask">Remove {client.name}?</span>
+                <button
+                  className="text danger"
+                  type="button"
+                  onClick={() => {
+                    setRemoving(null);
+                    onChange(deleteClient(store, client.id), "Client removed.", store, "Client restored.");
+                  }}
+                >
+                  Yes, remove
+                </button>
+                <button className="text" type="button" onClick={() => setRemoving(null)}>
+                  No
+                </button>
+              </>
+            ) : (
+              <button
+                className="text danger"
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setRemoving(client.id);
+                }}
+              >
+                Remove
+              </button>
+            )}
           </div>
         </article>
       ))}
@@ -350,12 +375,12 @@ function AdjustmentRow({
   }, [label, amount]);
 
   function commit(nextOff = off, nextName = name, nextFigure = figure) {
-    const value = nextFigure.trim() === "" ? 0 : Number(nextFigure);
+    const value = nextFigure.trim() === "" ? 0 : parseDecimal(nextFigure);
     if (!Number.isFinite(value) || value < 0) return;
     onCommit({ label: nextName, amount: nextOff ? -value : value });
   }
 
-  const typed = figure.trim() === "" ? 0 : Number(figure);
+  const typed = figure.trim() === "" ? 0 : parseDecimal(figure);
   const preview = Number.isFinite(typed) && typed >= 0 ? (off ? -typed : typed) : amount;
 
   return (

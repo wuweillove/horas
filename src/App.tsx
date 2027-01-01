@@ -7,6 +7,7 @@ import {
   clockIn,
   clockOut,
   combineLocal,
+  combineSpan,
   deleteJob,
   durationMs,
   durableMerge,
@@ -31,6 +32,7 @@ import {
   onBreak,
   openEntry,
   parseBackup,
+  parseDecimal,
   removeEntry,
   renameJob,
   resolveStart,
@@ -39,6 +41,7 @@ import {
   sinceLabel,
   setActiveJob,
   setJobBilling,
+  stampChanges,
   stampStore,
   startBreak,
   toBackup,
@@ -69,7 +72,7 @@ import {
 import { ClientsPanel, InvoicesPanel, SettingsPanel } from "./panels.tsx";
 import { hydrateStore, persistLocal } from "./persist.ts";
 import { GOOGLE_SIGN_IN_SCOPE, clearDriveToken, loadDriveToken, readDriveRecord, requestDriveAccess, requestDriveFromGesture } from "./drive.ts";
-import { applyRemote, loadSyncKey, newSyncKey, pullDesk, queueSync, readSyncLink, rekeyDesk, sameContent, saveDesk, saveSyncKey } from "./sync.ts";
+import { applyRemote, loadSyncKey, newSyncKey, pullDesk, queueSync, readSyncLink, reconcileSynced, rekeyDesk, sameContent, saveDesk, saveSyncKey } from "./sync.ts";
 
 const RANGES: { key: RangeKey; label: string }[] = [
   { key: "today", label: "Today" },
@@ -342,10 +345,12 @@ export function App() {
       void saveDesk(desk, key, { ...local, vaultId: desk }).then((result) => {
         if (cancel) return;
         if (!result.ok) {
+          if (loadGoogleAccount()) setDriveOn("off");
           if (noticeText) setNotice({ text: "Sync didn't open.", kind: "error" });
           return;
         }
-        takeSynced(result.store);
+        takeSynced(reconcileSynced(storeRef.current, result.store));
+        if (loadGoogleAccount() && loadDriveToken()) setDriveOn("on");
         if (noticeText) setNotice({ text: noticeText, kind: "ok" });
       });
     }
@@ -435,13 +440,24 @@ export function App() {
   }
 
   function remember(next: Store) {
-    const stamped = stampStore(next);
+    const at = Math.max(Date.now(), storeRef.current.savedAt + 1);
+    const stamped = stampStore(stampChanges(storeRef.current, next, at), at);
     persistLocal(stamped);
     storeRef.current = stamped;
     setStore(stamped);
     const key = loadSyncKey();
     const desk = loadGoogleAccount()?.desk || stamped.vaultId;
-    if (key && normalizeVaultId(desk)) queueSync(desk, key, () => storeRef.current, takeSynced);
+    if (key && normalizeVaultId(desk)) {
+      queueSync(
+        desk,
+        key,
+        () => storeRef.current,
+        (synced) => takeSynced(reconcileSynced(storeRef.current, synced)),
+        () => {
+          if (loadGoogleAccount()) setDriveOn("off");
+        },
+      );
+    }
     return stamped;
   }
 
@@ -604,7 +620,7 @@ export function App() {
       if (job.hourlyRate !== undefined) applyJob(setJobBilling(store, job.id, { hourlyRate: null }));
       return;
     }
-    const rate = Number(trimmed);
+    const rate = parseDecimal(trimmed);
     if (!Number.isFinite(rate) || rate < 0) {
       setUndo(null);
       setNotice({ text: "Enter a rate of zero or more.", kind: "error" });
@@ -1235,10 +1251,9 @@ function ManualForm({
   const [comment, setComment] = useState("");
   const [billable, setBillable] = useState(true);
   const first = useRef<HTMLInputElement>(null);
-  const clockInAt = combineLocal(date, start);
-  let clockOutAt = combineLocal(date, end);
-  const overnight = !Number.isNaN(clockInAt) && !Number.isNaN(clockOutAt) && clockOutAt < clockInAt;
-  if (overnight) clockOutAt += 86_400_000;
+  const { clockIn: clockInAt, clockOut: clockOutAt } = combineSpan(date, start, end);
+  const sameDayOut = combineLocal(date, end);
+  const overnight = !Number.isNaN(clockInAt) && !Number.isNaN(sameDayOut) && sameDayOut < clockInAt;
   const preview =
     Number.isNaN(clockInAt) || Number.isNaN(clockOutAt)
       ? null
@@ -1343,10 +1358,7 @@ function EntryRow({
 
   function saveTimes() {
     const nextIn = combineLocal(date, start);
-    let nextOut: number | null = end === "" ? null : combineLocal(date, end);
-    if (nextOut !== null && !Number.isNaN(nextIn) && !Number.isNaN(nextOut) && nextOut < nextIn) {
-      nextOut += 86_400_000;
-    }
+    const nextOut: number | null = end === "" ? null : combineSpan(date, start, end).clockOut;
     if (onChange({ clockIn: nextIn, clockOut: nextOut })) {
       setEditing(false);
     }

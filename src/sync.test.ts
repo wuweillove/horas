@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addManual, combineLocal, emptyStore, newVaultId, stampStore } from "./model.ts";
-import { applyRemote, makeSyncLink, newSyncKey, openStore, readSyncLink, sameContent, sealStore } from "./sync.ts";
+import { addManual, combineLocal, durableMerge, emptyStore, newVaultId, stampStore, updateEntry } from "./model.ts";
+import { applyRemote, makeSyncLink, newSyncKey, openStore, readSyncLink, reconcileSynced, sameContent, sealStore } from "./sync.ts";
 
 test("a sync link round-trips and a sealed desk opens only with its key", async () => {
   const desk = newVaultId();
@@ -49,4 +49,27 @@ test("two devices keep both sets of hours on one desk", () => {
     ["Computer", "Phone"],
   );
   assert.equal(sameContent(merged, { ...merged, savedAt: merged.savedAt + 5 }), true);
+});
+
+test("a save that was in flight does not overwrite edits made meanwhile", () => {
+  const now = 1_800_000_000_000;
+  const item = {
+    id: "e1",
+    clockIn: now - 3_600_000,
+    clockOut: now - 60_000,
+    comment: "typed at t0",
+    origin: "manual" as const,
+    jobId: "j1",
+    billable: true,
+    updatedAt: 2_000,
+  };
+  const snapshot = { ...emptyStore(), entries: [item], savedAt: 2_000 };
+  const remote = { ...emptyStore(), entries: [{ ...item, comment: "server copy", updatedAt: 1_000 }], savedAt: 1_000 };
+  const inFlight = stampStore(durableMerge(snapshot, remote), 2_000);
+  const edited = updateEntry(snapshot.entries, "e1", { comment: "typed at t0 + more" }, 3_000);
+  assert.equal(edited.ok, true);
+  if (!edited.ok) return;
+  const current = stampStore({ ...snapshot, entries: edited.entries }, 3_000);
+  const next = reconcileSynced(current, inFlight);
+  assert.equal(next.entries[0].comment, "typed at t0 + more");
 });

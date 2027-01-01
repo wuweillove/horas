@@ -85,13 +85,16 @@ function clearScopeBlock(): void {
 
 /** True when this browser can read and write the hidden Drive file. */
 export function prepareDrive(): Promise<boolean> {
-  return Promise.resolve(loadDriveToken() !== null);
+  if (loadDriveToken()) return Promise.resolve(true);
+  const account = loadGoogleAccount();
+  if (!account) return Promise.resolve(false);
+  return requestDriveAccess(false, account.email).then(() => loadDriveToken() !== null);
 }
 
 export function requestDriveAccess(interactive: boolean, loginHint = ""): Promise<boolean> {
   if (loadDriveToken()) return Promise.resolve(true);
   if (gesturePromise) return gesturePromise;
-  if (!interactive || scopeBlocked()) return Promise.resolve(false);
+  if (scopeBlocked()) return Promise.resolve(false);
   if (pending && (pendingInteractive || !interactive)) return pending;
   const run = runRequest(interactive, loginHint).finally(() => {
     if (pending === run) {
